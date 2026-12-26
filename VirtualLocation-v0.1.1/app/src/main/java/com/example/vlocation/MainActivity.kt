@@ -129,7 +129,7 @@ class MainActivity : Activity() {
     }
 
     private fun coordinateField(label:String,value:String)=EditText(this).apply {
-        hint=label; setText(value); singleLine=true; textSize=14f
+        hint=label; setText(value); setSingleLine(true); textSize=14f
         inputType=InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL or InputType.TYPE_NUMBER_FLAG_SIGNED
         setPadding(12,0,12,0); background=rounded(Color.rgb(246,248,251),10)
     }
