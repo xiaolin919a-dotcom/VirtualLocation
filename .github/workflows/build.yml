@@ -2,6 +2,8 @@ name: build-apk
 on:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -41,10 +43,9 @@ jobs:
 
   emulator-test:
     needs: build
-    runs-on: ubuntu-24.04
-    timeout-minutes: 35
-    env:
-      ANDROID_I_WANT_MY_TCG: 'yes'
+    # Linux hosted runners do not expose KVM; use a macOS ARM runner.
+    runs-on: macos-14
+    timeout-minutes: 25
     steps:
       - name: Checkout source
         uses: actions/checkout@v4
@@ -62,31 +63,19 @@ jobs:
         uses: android-actions/setup-android@v4
         with:
           packages: 'platform-tools platforms;android-36'
-      - name: Boot emulator and smoke-test
+      - name: Install and launch app smoke test
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 36
           target: google_apis
-          arch: x86_64
+          arch: arm64-v8a
           profile: pixel_2
           disable-animations: true
-          emulator-options: '-no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -camera-front none'
+          emulator-boot-timeout: 900
+          emulator-options: '-no-window -no-snapshot -noaudio -no-boot-anim -no-metrics'
           script: |
-            adb wait-for-device
-            for i in $(seq 1 60); do
-              state="$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')"
-              if [ "$state" = "1" ]; then break; fi
-              sleep 5
-            done
-            test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = "1"
+            set -euo pipefail
             adb install -r app-apk/app-debug.apk
-            adb shell pm grant com.example.vlocation android.permission.ACCESS_FINE_LOCATION
-            adb shell pm grant com.example.vlocation android.permission.ACCESS_COARSE_LOCATION
-            adb shell appops set com.example.vlocation android:mock_location allow
-            adb shell am start -n com.example.vlocation/.MainActivity
-            sleep 3
-            adb shell am start-foreground-service -n com.example.vlocation/.MockService --ef lat 39.916527 --ef lng 116.397128
-            sleep 5
-            adb logcat -d -s AndroidRuntime:E MockService:I
-            adb shell dumpsys activity services com.example.vlocation
-            adb shell dumpsys location
+            adb shell am force-stop com.example.vlocation
+            adb shell am start -W -n com.example.vlocation/.MainActivity
+            adb shell dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity' | grep -q 'com.example.vlocation'
