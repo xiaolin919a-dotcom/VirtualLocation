@@ -23,6 +23,9 @@ import org.osmdroid.util.GeoPoint
 import org.osmdroid.views.MapView
 import org.osmdroid.views.overlay.Marker
 import org.osmdroid.views.overlay.Polyline
+import org.osmdroid.views.overlay.MapEventsOverlay
+import org.osmdroid.events.MapEventsReceiver
+import org.xmlpull.v1.XmlPullParserFactory
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -45,6 +48,9 @@ class MainActivity : Activity() {
     private var routeProgress = 0.0
     private var routeRunning = false
     private var routeLastTick = 0L
+    private var routeSpeed = 4.0
+    private val importRouteRequest = 4101
+    private val exportRouteRequest = 4102
     private val refresh = object : Runnable {
         override fun run() {
             status.text = if (State.running) "● 测试定位运行中" else "○ 测试定位已停止"
@@ -62,7 +68,7 @@ class MainActivity : Activity() {
             val from = route[routeIndex]
             val to = route[routeIndex + 1]
             val meters = distanceMeters(from, to).coerceAtLeast(1.0)
-            routeProgress += 4.0 * dt / meters
+            routeProgress += routeSpeed * dt / meters
             if (routeProgress >= 1.0) {
                 routeIndex++
                 routeProgress = 0.0
@@ -142,6 +148,25 @@ class MainActivity : Activity() {
             button("地点收藏",false){showPlaces()}
         ),LinearLayout.LayoutParams(-1,dp(46)).apply{topMargin=dp(7)})
         panel.addView(section("路线测试"))
+        val speedLabel = TextView(this).apply {
+            text = "路线速度：4.0 米/秒"
+            textSize = 12f
+            setTextColor(Color.rgb(71,85,105))
+            setPadding(0,dp(6),0,dp(2))
+        }
+        panel.addView(speedLabel)
+        panel.addView(SeekBar(this).apply {
+            max = 190
+            progress = 30
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(bar: SeekBar?, value: Int, fromUser: Boolean) {
+                    routeSpeed = 1.0 + value / 10.0
+                    speedLabel.text = "路线速度：%.1f 米/秒".format(java.util.Locale.US, routeSpeed)
+                }
+                override fun onStartTrackingTouch(bar: SeekBar?) {}
+                override fun onStopTrackingTouch(bar: SeekBar?) {}
+            })
+        })
         panel.addView(row(
             button("添加路线点",false) {
                 route.add(GeoPoint(selected.latitude, selected.longitude))
@@ -157,6 +182,17 @@ class MainActivity : Activity() {
         panel.addView(row(
             button("开始路线",true) { startRoute() },
             button("停止路线",false) { stopRoute() }
+        ), LinearLayout.LayoutParams(-1, dp(44)).apply { topMargin = dp(5) })
+        panel.addView(row(
+            button("导入 GPX",false) { importRoute() },
+            button("导出 GPX",false) { exportRoute() },
+            button("清空路线",false) {
+                stopRoute()
+                route.clear()
+                prefs.edit().remove("saved_route").apply()
+                drawRoute()
+                toast("路线已清空")
+            }
         ), LinearLayout.LayoutParams(-1, dp(44)).apply { topMargin = dp(5) })
         panel.addView(section("测试控制"))
         panel.addView(row(
@@ -175,13 +211,20 @@ class MainActivity : Activity() {
             textSize=10f; setTextColor(Color.GRAY); setPadding(0,dp(8),0,0)
         })
         setContentView(root)
-        map.setOnTouchListener { _, event ->
-            if(event.action == android.view.MotionEvent.ACTION_UP) {
-                val point = map.projection.fromPixels(event.x.toInt(),event.y.toInt()) as? GeoPoint
-                if(point != null) select(point,true)
+        val mapEvents = object : MapEventsReceiver {
+            override fun singleTapConfirmedHelper(point: GeoPoint): Boolean {
+                select(point, false)
+                return true
             }
-            false
+            override fun longPressHelper(point: GeoPoint): Boolean {
+                route.add(GeoPoint(point.latitude, point.longitude))
+                select(point, false)
+                drawRoute()
+                State.log("已添加路线节点：" + route.size)
+                return true
+            }
         }
+        map.overlays.add(0, MapEventsOverlay(mapEvents))
     }
 
     private fun coordinateField(label:String,value:String)=EditText(this).apply {
@@ -281,6 +324,68 @@ class MainActivity : Activity() {
         android.location.Location.distanceBetween(a.latitude, a.longitude, b.latitude, b.longitude, result)
         return result[0].toDouble()
     }
+    private fun importRoute() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "application/gpx+xml"
+        }
+        startActivityForResult(intent, importRouteRequest)
+    }
+    private fun exportRoute() {
+        if (route.size < 2) { toast("至少需要两个路线节点"); return }
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "application/gpx+xml"
+            putExtra(Intent.EXTRA_TITLE, "VirtualLocation-route.gpx")
+        }
+        startActivityForResult(intent, exportRouteRequest)
+    }
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (resultCode != RESULT_OK) return
+        val uri = data?.data ?: return
+        when (requestCode) {
+            importRouteRequest -> runCatching {
+                val points = mutableListOf<GeoPoint>()
+                contentResolver.openInputStream(uri).use { stream ->
+                    requireNotNull(stream) { "无法读取 GPX 文件" }
+                    val parser = XmlPullParserFactory.newInstance().newPullParser()
+                    parser.setInput(stream, "UTF-8")
+                    var event = parser.eventType
+                    while (event != org.xmlpull.v1.XmlPullParser.END_DOCUMENT) {
+                        if (event == org.xmlpull.v1.XmlPullParser.START_TAG &&
+                            (parser.name.equals("trkpt", true) || parser.name.equals("rtept", true) || parser.name.equals("wpt", true))) {
+                            val a = parser.getAttributeValue(null, "lat")?.toDoubleOrNull()
+                            val b = parser.getAttributeValue(null, "lon")?.toDoubleOrNull()
+                            if (a != null && b != null && a in -90.0..90.0 && b in -180.0..180.0) points.add(GeoPoint(a,b))
+                        }
+                        event = parser.next()
+                    }
+                }
+                require(points.size >= 2) { "GPX 中有效路线点不足两个" }
+                stopRoute()
+                route.clear()
+                route.addAll(points.take(5000))
+                saveRoute()
+                drawRoute()
+                select(route.first(), true)
+                toast("已导入 ${route.size} 个路线点")
+            }.onFailure { toast("GPX 导入失败：" + (it.message ?: "文件格式错误")) }
+            exportRouteRequest -> runCatching {
+                val body = buildString {
+                    append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
+                    append("<gpx version=\"1.1\" creator=\"VirtualLocation\" xmlns=\"http://www.topografix.com/GPX/1/1\"><trk><name>VirtualLocation route</name><trkseg>")
+                    route.forEach { append("<trkpt lat=\"").append(it.latitude).append("\" lon=\"").append(it.longitude).append("\"></trkpt>") }
+                    append("</trkseg></trk></gpx>")
+                }
+                contentResolver.openOutputStream(uri).use { output ->
+                    requireNotNull(output) { "无法写入文件" }
+                    output.write(body.toByteArray(Charsets.UTF_8))
+                }
+                toast("GPX 路线已导出")
+            }.onFailure { toast("GPX 导出失败：" + (it.message ?: "写入错误")) }
+        }
+    }
     private fun saveRoute() {
         if (route.size < 2) { toast("至少添加两个路线节点"); return }
         val array = JSONArray()
@@ -315,7 +420,7 @@ class MainActivity : Activity() {
                 .putExtra("lat", route.first().latitude).putExtra("lng", route.first().longitude)
             if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent) else startService(intent)
         }
-        State.log("路线测试开始，节点数：" + route.size + "，速度约 4 米/秒")
+        State.log("路线测试开始，节点数：" + route.size + "，速度约 " + routeSpeed + " 米/秒")
         handler.removeCallbacks(routeTick)
         handler.postDelayed(routeTick, 1000)
     }
@@ -369,7 +474,7 @@ class MainActivity : Activity() {
         } catch(e:Exception){toast("更新启动失败："+e.message)}
     }
     private fun toast(message:String)=Toast.makeText(this,message,Toast.LENGTH_LONG).show()
-    override fun onResume(){super.onResume();map.onResume();if(::status.isInitialized)refresh.run();if(routeRunning){routeLastTick=SystemClock.elapsedRealtime();handler.postDelayed(routeTick,1000)}}
+    override fun onResume(){super.onResume();map.onResume();if(::status.isInitialized){handler.removeCallbacks(refresh);refresh.run()};if(routeRunning){routeLastTick=SystemClock.elapsedRealtime();handler.removeCallbacks(routeTick);handler.postDelayed(routeTick,1000)}}
     override fun onPause(){handler.removeCallbacks(refresh);handler.removeCallbacks(routeTick);map.onPause();super.onPause()}
     override fun onDestroy(){stopRoute();map.onDetach();super.onDestroy()}
 }
