@@ -1,27 +1,37 @@
 # 虚拟定位助手（Android）
 
-面向 Android 设备的本地定位测试工具项目。
+面向 Android 设备所有者的本地定位测试工具，用于自有应用开发、地图测试和定位流程验证。
 
-## 当前阶段
-仓库已连接，正在初始化 Android 项目。目标是提供一个由设备所有者主动控制的测试工具，用于应用开发、地图测试和定位功能验证。
+## 当前版本：0.4.1
+
+已实现：
+- OpenStreetMap 地图选点与 WGS-84 经纬度输入
+- 收藏地点、路线节点编辑与路线播放
+- GPX 路线导入/导出（最多 5,000 个有效点）
+- 测试定位启动/停止、运行日志
+- GitHub Release 版本检查与 APK 下载更新入口
+
+## 构建状态
+
+- 最新 PR 分支 Debug APK：GitHub Actions 构建成功
+- 最新 Debug artifact：`VirtualLocation-v0.4.1-debug-apk`
+- 正式签名 Release：待配置 Android 签名密钥
+- GitHub Release：尚未发布
+- iQOO Neo10 Pro+ / Android 17 真机验证：尚未完成
+
+## 正式发布前必须完成
+
+请按 [正式签名与发布配置](docs/RELEASE_SIGNING.md) 配置固定签名密钥。密钥只存放在本地和 GitHub Actions Secrets，绝不能提交到仓库。
 
 ## 重要边界
-- 不提供绕过外卖、打车、考勤、风控或其他第三方应用反作弊/位置真实性检测的功能。
-- 不伪装成真实 GPS，也不承诺第三方应用无法识别模拟位置。
-- Android 模拟位置需要用户在系统开发者选项中明确授权测试应用；具体能力受 Android 版本和厂商系统限制。
-- 所有定位变更均由设备所有者主动操作，并可随时停止模拟、恢复系统定位。
 
-## 目标功能
-- 地图选点与经纬度手动输入
-- 测试坐标展示
-- 启动/停止模拟位置
-- 权限与开发者选项引导
-- 操作日志和错误提示
+- 仅用于自有应用开发、地图与定位流程测试。
+- Android 会将模拟位置标记为测试位置；不隐藏 mock 状态，也不绕过第三方应用的真实性检测或风控。
+- 使用者需在系统开发者选项中主动授权测试应用，并可随时停止测试。
 
-## 开发环境
-- Android Studio
-- Kotlin
-- Android SDK（以实际设备 API 级别为准）
+## 技术栈
 
-## 状态
-仓库说明已更新；Android 源码、APK 构建和真机验证尚未完成。
+- Kotlin / Android
+- Android SDK 36
+- OpenStreetMap / osmdroid 6.1.20
+- GitHub Actions

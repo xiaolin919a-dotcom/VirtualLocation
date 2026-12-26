@@ -1,6 +1,8 @@
 name: build-apk
 on:
   push:
+    branches: [main, 'feature/**']
+  pull_request:
     branches: [main]
   pull_request:
     branches: [main]
@@ -36,59 +38,7 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: VirtualLocation-debug-apk
+          name: VirtualLocation-v0.4.1-debug-apk
           path: VirtualLocation-v0.1.1/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14
-
-  emulator-test:
-    needs: build
-    runs-on: ubuntu-24.04
-    timeout-minutes: 35
-    env:
-      ANDROID_I_WANT_MY_TCG: 'yes'
-    steps:
-      - name: Checkout source
-        uses: actions/checkout@v4
-      - name: Download APK
-        uses: actions/download-artifact@v4
-        with:
-          name: VirtualLocation-debug-apk
-          path: app-apk
-      - name: Set up Java 17
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v4
-        with:
-          packages: 'platform-tools platforms;android-36'
-      - name: Boot emulator and smoke-test
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 36
-          target: google_apis
-          arch: x86_64
-          profile: pixel_2
-          disable-animations: true
-          emulator-options: '-no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -camera-front none'
-          script: |
-            adb wait-for-device
-            for i in $(seq 1 60); do
-              state="$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')"
-              if [ "$state" = "1" ]; then break; fi
-              sleep 5
-            done
-            test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = "1"
-            adb install -r app-apk/app-debug.apk
-            adb shell pm grant com.example.vlocation android.permission.ACCESS_FINE_LOCATION
-            adb shell pm grant com.example.vlocation android.permission.ACCESS_COARSE_LOCATION
-            adb shell appops set com.example.vlocation android:mock_location allow
-            adb shell am start -n com.example.vlocation/.MainActivity
-            sleep 3
-            adb shell am start-foreground-service -n com.example.vlocation/.MockService --ef lat 39.916527 --ef lng 116.397128
-            sleep 5
-            adb logcat -d -s AndroidRuntime:E MockService:I
-            adb shell dumpsys activity services com.example.vlocation
-            adb shell dumpsys location

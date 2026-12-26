@@ -31,6 +31,7 @@ fun removeMocks(context: Context): Int {
 }
 
 class MockService : Service() {
+    companion object { const val ACTION_UPDATE_POSITION = "com.example.vlocation.UPDATE_POSITION" }
     private val handler = Handler(Looper.getMainLooper())
     private val active = mutableListOf<String>()
     private var lat = 0.0
@@ -97,6 +98,24 @@ class MockService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent == null) {
             stopSelf()
+            return START_NOT_STICKY
+        }
+
+        // Update an active test session without tearing down and re-registering providers.
+        if (intent.action == ACTION_UPDATE_POSITION) {
+            val nextLat = (intent.extras?.get("lat") as? Number)?.toDouble()
+            val nextLng = (intent.extras?.get("lng") as? Number)?.toDouble()
+            if (State.running && nextLat != null && nextLng != null &&
+                nextLat in -90.0..90.0 && nextLng in -180.0..180.0) {
+                lat = nextLat
+                lng = nextLng
+                val notification = Notification.Builder(this, "mock")
+                    .setSmallIcon(android.R.drawable.ic_menu_mylocation)
+                    .setContentTitle("测试定位运行中")
+                    .setContentText("$lat, $lng")
+                    .build()
+                getSystemService(NotificationManager::class.java).notify(1, notification)
+            }
             return START_NOT_STICKY
         }
 
