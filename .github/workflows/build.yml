@@ -43,6 +43,8 @@ jobs:
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 35
+    env:
+      ANDROID_I_WANT_MY_TCG: 'yes'
     steps:
       - name: Checkout source
         uses: actions/checkout@v4
