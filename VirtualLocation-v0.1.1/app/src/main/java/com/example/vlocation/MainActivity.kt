@@ -264,9 +264,14 @@ class MainActivity : Activity() {
         select(GeoPoint(a,b),true)
         prefs.edit().putString("lat","$a").putString("lng","$b").apply()
     }
+    private fun requestLocationPermissions() {
+        val permissions = mutableListOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
+        if (Build.VERSION.SDK_INT >= 33) permissions.add(Manifest.permission.POST_NOTIFICATIONS)
+        requestPermissions(permissions.toTypedArray(), 1)
+    }
     private fun startMock() {
         if(checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)!=PackageManager.PERMISSION_GRANTED){
-            requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION,Manifest.permission.ACCESS_COARSE_LOCATION,"android.permission.POST_NOTIFICATIONS"),1)
+            requestLocationPermissions()
             toast("请授权后再次启动");return
         }
         val intent=Intent(this,MockService::class.java).putExtra("lat",selected.latitude).putExtra("lng",selected.longitude)
@@ -406,7 +411,7 @@ class MainActivity : Activity() {
     private fun startRoute() {
         if (route.size < 2) { toast("请先添加至少两个路线节点"); return }
         if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION, "android.permission.POST_NOTIFICATIONS"), 1)
+            requestLocationPermissions()
             toast("授权后请再次启动路线测试")
             return
         }
@@ -444,11 +449,20 @@ class MainActivity : Activity() {
                     for(i in 0 until assets.length()){val item=assets.getJSONObject(i);if(item.optString("name")=="VirtualLocation.apk")asset=item.optString("browser_download_url")}
                     if(asset.isNullOrBlank())throw IllegalStateException("发布版本缺少 VirtualLocation.apk")
                     val current=packageManager.getPackageInfo(packageName,0).versionName?:"0"
-                    if(latest==current){message="当前已是最新版本 "+current;asset=null}else message="发现新版本 "+latest
+                    if(compareVersions(latest,current)<=0){message="当前已是最新版本 "+current;asset=null}else message="发现新版本 "+latest
                 } finally {c.disconnect()}
             } catch(e:Exception){message=e.message?:"检查更新失败"}
             runOnUiThread{updateButton.isEnabled=true;updateButton.text="检查软件更新";toast(message);asset?.let{downloadUpdate(it)}}
         }.start()
+    }
+    private fun compareVersions(a:String,b:String):Int {
+        val left=a.removePrefix("v").split(".").map{it.toIntOrNull()?:0}
+        val right=b.removePrefix("v").split(".").map{it.toIntOrNull()?:0}
+        for(i in 0 until maxOf(left.size,right.size)) {
+            val x=left.getOrElse(i){0}; val y=right.getOrElse(i){0}
+            if(x!=y)return x.compareTo(y)
+        }
+        return 0
     }
     private fun downloadUpdate(url:String) {
         if(Build.VERSION.SDK_INT>=26&&!packageManager.canRequestPackageInstalls()){
@@ -469,7 +483,8 @@ class MainActivity : Activity() {
                     startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri,"application/vnd.android.package-archive").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
                 }
             }
-            registerReceiver(receiver,IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE),Context.RECEIVER_NOT_EXPORTED)
+            val filter=IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE)
+            if(Build.VERSION.SDK_INT>=33) registerReceiver(receiver,filter,Context.RECEIVER_NOT_EXPORTED) else @Suppress("DEPRECATION") registerReceiver(receiver,filter)
             toast("正在下载更新包")
         } catch(e:Exception){toast("更新启动失败："+e.message)}
     }
