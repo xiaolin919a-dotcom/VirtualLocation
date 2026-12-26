@@ -37,6 +37,7 @@ jobs:
           arch: x86_64
           profile: pixel_6
           script: |
+            cd VirtualLocation-v0.1.1
             adb install -r app/build/outputs/apk/debug/app-debug.apk
             adb shell pm grant com.example.vlocation android.permission.ACCESS_FINE_LOCATION
             adb shell pm grant com.example.vlocation android.permission.ACCESS_COARSE_LOCATION
@@ -47,6 +48,7 @@ jobs:
             sleep 5
             adb logcat -d -s AndroidRuntime:E MockService:I
             adb shell dumpsys activity services com.example.vlocation
+            adb shell dumpsys location
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
