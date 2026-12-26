@@ -483,10 +483,13 @@ class MainActivity : Activity() {
                     startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri,"application/vnd.android.package-archive").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
                 }
             }
-            val filter=IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE)
-            if(Build.VERSION.SDK_INT>=33) registerReceiver(receiver,filter,Context.RECEIVER_NOT_EXPORTED) else @Suppress("DEPRECATION") registerReceiver(receiver,filter)
+            registerDownloadReceiver(receiver,IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE))
             toast("正在下载更新包")
         } catch(e:Exception){toast("更新启动失败："+e.message)}
+    }
+    @Suppress("DEPRECATION")
+    private fun registerDownloadReceiver(receiver:BroadcastReceiver,filter:IntentFilter) {
+        if(Build.VERSION.SDK_INT>=33) registerReceiver(receiver,filter,Context.RECEIVER_NOT_EXPORTED) else registerReceiver(receiver,filter)
     }
     private fun toast(message:String)=Toast.makeText(this,message,Toast.LENGTH_LONG).show()
     override fun onResume(){super.onResume();map.onResume();if(::status.isInitialized){handler.removeCallbacks(refresh);refresh.run()};if(routeRunning){routeLastTick=SystemClock.elapsedRealtime();handler.removeCallbacks(routeTick);handler.postDelayed(routeTick,1000)}}
