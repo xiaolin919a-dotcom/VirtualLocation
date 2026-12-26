@@ -327,7 +327,7 @@ class MainActivity : Activity() {
     private fun importRoute() {
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
-            type = "application/gpx+xml"
+            type = "*/*"
         }
         startActivityForResult(intent, importRouteRequest)
     }
@@ -357,7 +357,7 @@ class MainActivity : Activity() {
                             (parser.name.equals("trkpt", true) || parser.name.equals("rtept", true) || parser.name.equals("wpt", true))) {
                             val a = parser.getAttributeValue(null, "lat")?.toDoubleOrNull()
                             val b = parser.getAttributeValue(null, "lon")?.toDoubleOrNull()
-                            if (a != null && b != null && a in -90.0..90.0 && b in -180.0..180.0) points.add(GeoPoint(a,b))
+                            if (points.size < 5000 && a != null && b != null && a in -90.0..90.0 && b in -180.0..180.0) points.add(GeoPoint(a,b))
                         }
                         event = parser.next()
                     }
