@@ -100,8 +100,9 @@ class MockService : Service() {
             return START_NOT_STICKY
         }
 
-        lat = intent.getDoubleExtra("lat", 0.0)
-        lng = intent.getDoubleExtra("lng", 0.0)
+        // Accept both Double extras from the app UI and Float extras from adb shell am.
+        lat = (intent.extras?.get("lat") as? Number)?.toDouble() ?: 0.0
+        lng = (intent.extras?.get("lng") as? Number)?.toDouble() ?: 0.0
         if (lat !in -90.0..90.0 || lng !in -180.0..180.0) {
             State.log("坐标超出有效范围")
             stopSelf()
