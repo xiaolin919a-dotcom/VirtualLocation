@@ -5,140 +5,248 @@ import android.app.Activity
 import android.app.DownloadManager
 import android.content.*
 import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.*
 import android.provider.Settings
 import android.text.InputType
+import android.view.Gravity
 import android.view.View
-import android.view.WindowInsets
 import android.widget.*
+import org.json.JSONArray
 import org.json.JSONObject
+import org.osmdroid.config.Configuration
+import org.osmdroid.tileprovider.tilesource.TileSourceFactory
+import org.osmdroid.util.GeoPoint
+import org.osmdroid.views.MapView
+import org.osmdroid.views.overlay.Marker
 import java.net.HttpURLConnection
 import java.net.URL
 
+private data class SavedPlace(val name: String, val lat: Double, val lng: Double)
+
 class MainActivity : Activity() {
+    private lateinit var map: MapView
     private lateinit var status: TextView
-    private lateinit var logView: TextView
+    private lateinit var coords: TextView
+    private lateinit var lat: EditText
+    private lateinit var lng: EditText
     private lateinit var updateButton: Button
+    private lateinit var logs: TextView
+    private val prefs by lazy { getSharedPreferences("virtual_location", MODE_PRIVATE) }
     private val handler = Handler(Looper.getMainLooper())
+    private var selected = GeoPoint(39.9042, 116.4074)
     private val refresh = object : Runnable {
         override fun run() {
-            status.text = if (State.running) "● 测试定位运行中" else "○ 未启动"
-            logView.text = State.logs.joinToString("\n")
-            handler.postDelayed(this, 500)
+            status.text = if (State.running) "● 测试定位运行中" else "○ 测试定位已停止"
+            logs.text = State.logs.take(8).joinToString("\n")
+            handler.postDelayed(this, 1000)
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val prefs = getSharedPreferences("app", MODE_PRIVATE)
-        val pad = (16 * resources.displayMetrics.density).toInt()
-        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(pad,pad,pad,pad) }
-        fun <T : View> add(v:T)=v.also { box.addView(it) }
-        fun text(s:String,size:Float=14f)=add(TextView(this).apply { text=s; textSize=size })
-        fun input(hint:String,key:String)=add(EditText(this).apply { this.hint=hint; inputType=InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL or InputType.TYPE_NUMBER_FLAG_SIGNED; setText(prefs.getString(key,"")) })
-        fun button(s:String,action:()->Unit)=add(Button(this).apply { text=s; setOnClickListener { action() } })
-        text("虚拟定位助手",24f); status=text("",18f)
-        val lat=input("纬度（-90 到 90），WGS-84","lat"); val lng=input("经度（-180 到 180），WGS-84","lng")
-        button("启动测试定位") {
-            val a=lat.text.toString().toDoubleOrNull(); val o=lng.text.toString().toDoubleOrNull()
-            if(a==null || o==null || a !in -90.0..90.0 || o !in -180.0..180.0) State.log("经纬度无效")
-            else if(checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)!=PackageManager.PERMISSION_GRANTED) { State.log("请授予精确位置权限后再次点击启动"); requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION,Manifest.permission.ACCESS_COARSE_LOCATION,"android.permission.POST_NOTIFICATIONS"),1) }
-            else { prefs.edit().putString("lat","$a").putString("lng","$o").apply(); startForegroundService(Intent(this,MockService::class.java).putExtra("lat",a).putExtra("lng",o)) }
-        }
-        button("停止并恢复真实定位") { stopService(Intent(this,MockService::class.java)); removeMocks(this); State.log("已请求移除测试定位源") }
-        button("打开开发者选项") { runCatching { startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)) }.onFailure { State.log("无法打开，请在系统设置中手动进入") } }
-        updateButton = button("检查软件更新") { checkForUpdate() }
-        text("使用方法：开发者选项 → 选择模拟位置信息应用 → 虚拟定位助手。\n恢复定位：点“停止”，再开关一次系统定位；仍异常则取消模拟位置应用并重启手机。\n其他应用可以识别出这是模拟位置。")
-        text("运行日志",18f); logView=text("")
-        setContentView(ScrollView(this).apply { addView(box); setOnApplyWindowInsetsListener { v,insets -> val b=insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.ime()); v.setPadding(b.left,b.top,b.right,b.bottom); insets } })
+        Configuration.getInstance().load(this, prefs)
+        Configuration.getInstance().userAgentValue = packageName
+        buildUi()
+        select(selected, false)
+        map.controller.setZoom(13.0)
+        map.controller.setCenter(selected)
+        refresh.run()
     }
 
-    private fun checkForUpdate() {
-        updateButton.isEnabled = false
-        updateButton.text = "正在检查..."
+    private fun buildUi() {
+        val d = resources.displayMetrics.density
+        fun dp(n: Int) = (n * d).toInt()
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.rgb(246,248,251)) }
+        val header = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(18),dp(12),dp(18),dp(10)); setBackgroundColor(Color.WHITE) }
+        header.addView(TextView(this).apply { text = "VIRTUAL LOCATION  /  TEST LAB"; textSize = 10f; setTextColor(Color.rgb(37,99,235)); typeface = Typeface.DEFAULT_BOLD })
+        header.addView(TextView(this).apply { text = "虚拟定位助手"; textSize = 23f; setTextColor(Color.rgb(17,24,39)); typeface = Typeface.DEFAULT_BOLD })
+        status = TextView(this).apply { textSize = 12f; setTextColor(Color.rgb(22,130,86)); setPadding(0,dp(4),0,0) }
+        header.addView(status)
+        root.addView(header)
+
+        map = MapView(this).apply {
+            setTileSource(TileSourceFactory.MAPNIK)
+            setMultiTouchControls(true)
+            isTilesScaledToDpi = true
+            setBuiltInZoomControls(true)
+        }
+        root.addView(map, LinearLayout.LayoutParams(-1,0,1.15f))
+        root.addView(TextView(this).apply {
+            text = "© OpenStreetMap contributors"
+            textSize = 10f
+            gravity = Gravity.END
+            setTextColor(Color.DKGRAY)
+            setBackgroundColor(Color.WHITE)
+            setPadding(dp(8),dp(3),dp(12),dp(3))
+        })
+
+        val scroll = ScrollView(this)
+        val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16),dp(10),dp(16),dp(16)); setBackgroundColor(Color.WHITE) }
+        scroll.addView(panel)
+        root.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
+        panel.addView(TextView(this).apply { text="目标位置"; textSize=16f; typeface=Typeface.DEFAULT_BOLD; setTextColor(Color.rgb(17,24,39)) })
+        coords = TextView(this).apply { textSize=12f; setTextColor(Color.GRAY); setPadding(0,dp(3),0,dp(7)) }
+        panel.addView(coords)
+        val fields = LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL }
+        lat = coordinateField("纬度",prefs.getString("lat","39.9042")!!)
+        lng = coordinateField("经度",prefs.getString("lng","116.4074")!!)
+        fields.addView(lat,LinearLayout.LayoutParams(0,dp(46),1f).apply{marginEnd=dp(5)})
+        fields.addView(lng,LinearLayout.LayoutParams(0,dp(46),1f).apply{marginStart=dp(5)})
+        panel.addView(fields)
+        panel.addView(row(
+            button("应用坐标",true){applyCoordinates()},
+            button("收藏地点",false){savePlace()},
+            button("地点收藏",false){showPlaces()}
+        ),LinearLayout.LayoutParams(-1,dp(46)).apply{topMargin=dp(7)})
+        panel.addView(section("测试控制"))
+        panel.addView(row(
+            button("启动单点测试",true){startMock()},
+            button("停止并清理",false){stopMock()}
+        ),LinearLayout.LayoutParams(-1,dp(46)))
+        panel.addView(row(
+            button("开发者设置",false){openDev()},
+            button("检查软件更新",false){checkUpdate()}
+        ),LinearLayout.LayoutParams(-1,dp(44)).apply{topMargin=dp(6)})
+        panel.addView(section("运行记录"))
+        logs = TextView(this).apply { textSize=11f; setTextColor(Color.rgb(100,116,139)); setPadding(dp(10),dp(8),dp(10),dp(8)); background=rounded(Color.rgb(246,248,251),10) }
+        panel.addView(logs)
+        panel.addView(TextView(this).apply {
+            text="仅用于自有应用开发、地图与定位流程测试。Android 会将模拟位置标记为测试位置。"
+            textSize=10f; setTextColor(Color.GRAY); setPadding(0,dp(8),0,0)
+        })
+        setContentView(root)
+        map.setOnTouchListener { _, event ->
+            if(event.action == android.view.MotionEvent.ACTION_UP) {
+                val point = map.projection.fromPixels(event.x.toInt(),event.y.toInt()) as? GeoPoint
+                if(point != null) select(point,true)
+            }
+            false
+        }
+    }
+
+    private fun coordinateField(label:String,value:String)=EditText(this).apply {
+        hint=label; setText(value); singleLine=true; textSize=14f
+        inputType=InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL or InputType.TYPE_NUMBER_FLAG_SIGNED
+        setPadding(12,0,12,0); background=rounded(Color.rgb(246,248,251),10)
+    }
+    private fun rounded(color:Int,radius:Int)=GradientDrawable().apply{setColor(color);cornerRadius=radius*resources.displayMetrics.density}
+    private fun button(label:String,primary:Boolean,action:()->Unit)=Button(this).apply {
+        text=label; textSize=11f; isAllCaps=false
+        setTextColor(if(primary)Color.WHITE else Color.rgb(55,65,81))
+        background=rounded(if(primary)Color.rgb(37,99,235) else Color.rgb(241,245,249),11)
+        setPadding(2,0,2,0); setOnClickListener{action()}
+    }
+    private fun row(vararg views:View)=LinearLayout(this).apply {
+        orientation=LinearLayout.HORIZONTAL
+        views.forEachIndexed{i,v->addView(v,LinearLayout.LayoutParams(0,-1,1f).apply{if(i>0)marginStart=5;if(i<views.lastIndex)marginEnd=5})}
+    }
+    private fun section(label:String)=TextView(this).apply {
+        text=label; textSize=15f; typeface=Typeface.DEFAULT_BOLD
+        setTextColor(Color.rgb(17,24,39)); setPadding(0,14,0,6)
+    }
+    private fun select(point:GeoPoint,move:Boolean) {
+        selected=point
+        lat.setText("%.6f".format(java.util.Locale.US,point.latitude))
+        lng.setText("%.6f".format(java.util.Locale.US,point.longitude))
+        coords.text="WGS-84  ·  %.6f, %.6f".format(point.latitude,point.longitude)
+        map.overlays.removeAll{it is Marker && it.title=="当前选点"}
+        map.overlays.add(Marker(map).apply{position=point;title="当前选点";setAnchor(Marker.ANCHOR_CENTER,Marker.ANCHOR_BOTTOM)})
+        if(move)map.controller.animateTo(point)
+        map.invalidate()
+    }
+    private fun applyCoordinates() {
+        val a=lat.text.toString().toDoubleOrNull()
+        val b=lng.text.toString().toDoubleOrNull()
+        if(a==null||b==null||a !in -90.0..90.0||b !in -180.0..180.0){toast("请输入有效经纬度");return}
+        select(GeoPoint(a,b),true)
+        prefs.edit().putString("lat","$a").putString("lng","$b").apply()
+    }
+    private fun startMock() {
+        if(checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)!=PackageManager.PERMISSION_GRANTED){
+            requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION,Manifest.permission.ACCESS_COARSE_LOCATION,"android.permission.POST_NOTIFICATIONS"),1)
+            toast("请授权后再次启动");return
+        }
+        val intent=Intent(this,MockService::class.java).putExtra("lat",selected.latitude).putExtra("lng",selected.longitude)
+        if(Build.VERSION.SDK_INT>=26)startForegroundService(intent) else startService(intent)
+    }
+    private fun stopMock(){stopService(Intent(this,MockService::class.java));removeMocks(this);State.log("已停止并清理测试定位源")}
+    private fun savePlace() {
+        val input=EditText(this).apply{hint="地点名称"}
+        android.app.AlertDialog.Builder(this).setTitle("收藏地点").setView(input)
+            .setNegativeButton("取消",null).setPositiveButton("保存"){_,_->
+                val items=readPlaces().toMutableList()
+                items.add(0,SavedPlace(input.text.toString().ifBlank{"我的地点"},selected.latitude,selected.longitude))
+                writePlaces(items.take(50));toast("地点已收藏")
+            }.show()
+    }
+    private fun showPlaces() {
+        val items=readPlaces()
+        if(items.isEmpty()){toast("暂无收藏地点");return}
+        android.app.AlertDialog.Builder(this).setTitle("收藏地点")
+            .setItems(items.map{it.name+"  ("+it.lat+", "+it.lng+")"}.toTypedArray()){_,index->
+                select(GeoPoint(items[index].lat,items[index].lng),true)
+            }.setNegativeButton("关闭",null).show()
+    }
+    private fun readPlaces():List<SavedPlace> = runCatching {
+        val arr=JSONArray(prefs.getString("favorites","[]"))
+        (0 until arr.length()).map{val item=arr.getJSONObject(it);SavedPlace(item.optString("name"),item.getDouble("lat"),item.getDouble("lng"))}
+    }.getOrDefault(emptyList())
+    private fun writePlaces(items:List<SavedPlace>) {
+        val arr=JSONArray()
+        items.forEach{arr.put(JSONObject().put("name",it.name).put("lat",it.lat).put("lng",it.lng))}
+        prefs.edit().putString("favorites",arr.toString()).apply()
+    }
+    private fun openDev(){runCatching{startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))}.onFailure{toast("请在系统设置中打开开发者选项")}}
+    private fun checkUpdate() {
+        updateButton.isEnabled=false;updateButton.text="正在检查..."
         Thread {
-            var message = ""
-            var downloadUrl: String? = null
+            var message="";var asset:String?=null
             try {
-                val connection = (URL("https://api.github.com/repos/xiaolin919a-dotcom/VirtualLocation/releases/latest").openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 12000
-                    readTimeout = 12000
-                    setRequestProperty("Accept", "application/vnd.github+json")
-                    setRequestProperty("User-Agent", "VirtualLocation-Android")
-                }
+                val c=URL("https://api.github.com/repos/xiaolin919a-dotcom/VirtualLocation/releases/latest").openConnection() as HttpURLConnection
+                c.connectTimeout=12000;c.readTimeout=12000;c.setRequestProperty("User-Agent","VirtualLocation-Android")
                 try {
-                    if (connection.responseCode != 200) throw IllegalStateException("暂时没有可用的正式更新版本")
-                    val release = JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
-                    val latestVersion = release.optString("tag_name").removePrefix("v")
-                    val assets = release.optJSONArray("assets") ?: throw IllegalStateException("更新包尚未上传")
-                    for (i in 0 until assets.length()) {
-                        val asset = assets.getJSONObject(i)
-                        if (asset.optString("name") == "VirtualLocation.apk") {
-                            downloadUrl = asset.optString("browser_download_url")
-                            break
-                        }
-                    }
-                    if (downloadUrl.isNullOrBlank()) throw IllegalStateException("发布版本中没有 VirtualLocation.apk")
-                    val current = packageManager.getPackageInfo(packageName, 0).versionName ?: "0"
-                    if (latestVersion == current) {
-                        message = "当前已是最新版本（$current）"
-                        downloadUrl = null
-                    } else {
-                        message = "发现新版本 $latestVersion，准备下载"
-                    }
-                } finally { connection.disconnect() }
-            } catch (e: Exception) {
-                message = e.message ?: "检查更新失败，请稍后重试"
-            }
-            runOnUiThread {
-                updateButton.isEnabled = true
-                updateButton.text = "检查软件更新"
-                Toast.makeText(this, message, Toast.LENGTH_LONG).show()
-                val link = downloadUrl
-                if (link != null) downloadAndInstall(link)
-            }
+                    if(c.responseCode!=200)throw IllegalStateException("暂无正式发布版本")
+                    val release=JSONObject(c.inputStream.bufferedReader().use{it.readText()})
+                    val latest=release.optString("tag_name").removePrefix("v")
+                    val assets=release.optJSONArray("assets")?:JSONArray()
+                    for(i in 0 until assets.length()){val item=assets.getJSONObject(i);if(item.optString("name")=="VirtualLocation.apk")asset=item.optString("browser_download_url")}
+                    if(asset.isNullOrBlank())throw IllegalStateException("发布版本缺少 VirtualLocation.apk")
+                    val current=packageManager.getPackageInfo(packageName,0).versionName?:"0"
+                    if(latest==current){message="当前已是最新版本 "+current;asset=null}else message="发现新版本 "+latest
+                } finally {c.disconnect()}
+            } catch(e:Exception){message=e.message?:"检查更新失败"}
+            runOnUiThread{updateButton.isEnabled=true;updateButton.text="检查软件更新";toast(message);asset?.let{downloadUpdate(it)}}
         }.start()
     }
-
-    private fun downloadAndInstall(url: String) {
-        if (Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
-            Toast.makeText(this, "请允许本应用安装未知来源应用，返回后再次点击更新", Toast.LENGTH_LONG).show()
-            startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
-            return
+    private fun downloadUpdate(url:String) {
+        if(Build.VERSION.SDK_INT>=26&&!packageManager.canRequestPackageInstalls()){
+            toast("请允许本应用安装未知来源应用后再更新")
+            startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,Uri.parse("package:"+packageName)));return
         }
         try {
-            val request = DownloadManager.Request(Uri.parse(url))
-                .setTitle("虚拟定位助手更新")
-                .setDescription("正在下载新版本安装包")
+            val manager=getSystemService(DOWNLOAD_SERVICE) as DownloadManager
+            val id=manager.enqueue(DownloadManager.Request(Uri.parse(url)).setTitle("虚拟定位助手更新")
                 .setMimeType("application/vnd.android.package-archive")
                 .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                .setDestinationInExternalFilesDir(this, Environment.DIRECTORY_DOWNLOADS, "VirtualLocation-update.apk")
-            val manager = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
-            val id = manager.enqueue(request)
-            val receiver = object : BroadcastReceiver() {
-                override fun onReceive(context: Context, intent: Intent) {
-                    if (intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L) != id) return
+                .setDestinationInExternalFilesDir(this,Environment.DIRECTORY_DOWNLOADS,"VirtualLocation-update.apk"))
+            val receiver=object:BroadcastReceiver(){
+                override fun onReceive(context:Context,intent:Intent){
+                    if(intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID,-1L)!=id)return
                     unregisterReceiver(this)
-                    val uri = manager.getUriForDownloadedFile(id)
-                    if (uri == null) {
-                        Toast.makeText(this@MainActivity, "更新包下载失败，请重试", Toast.LENGTH_LONG).show()
-                        return
-                    }
-                    val install = Intent(Intent.ACTION_VIEW).apply {
-                        setDataAndType(uri, "application/vnd.android.package-archive")
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    }
-                    startActivity(install)
+                    val uri=manager.getUriForDownloadedFile(id)?:return
+                    startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri,"application/vnd.android.package-archive").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
                 }
             }
-            registerReceiver(receiver, IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE), Context.RECEIVER_NOT_EXPORTED)
-            Toast.makeText(this, "已开始下载，完成后会打开系统安装界面", Toast.LENGTH_LONG).show()
-        } catch (e: Exception) {
-            Toast.makeText(this, "无法启动更新：\${e.message}", Toast.LENGTH_LONG).show()
-        }
+            registerReceiver(receiver,IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE),Context.RECEIVER_NOT_EXPORTED)
+            toast("正在下载更新包")
+        } catch(e:Exception){toast("更新启动失败："+e.message)}
     }
-
-    override fun onResume(){ super.onResume(); refresh.run() }
-    override fun onPause(){ handler.removeCallbacks(refresh); super.onPause() }
+    private fun toast(message:String)=Toast.makeText(this,message,Toast.LENGTH_LONG).show()
+    override fun onResume(){super.onResume();map.onResume();if(::status.isInitialized)refresh.run()}
+    override fun onPause(){handler.removeCallbacks(refresh);map.onPause();super.onPause()}
+    override fun onDestroy(){map.onDetach();super.onDestroy()}
 }
