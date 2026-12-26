@@ -2,6 +2,8 @@ name: build-apk
 on:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -41,9 +43,7 @@ jobs:
 
   emulator-test:
     needs: build
-    # GitHub-hosted Linux runners do not expose KVM; software-only x86_64
-    # Android emulation can stall indefinitely during API 36 boot.
-    # Use the macOS ARM runner with native hypervisor support instead.
+    # Linux hosted runners do not expose KVM; use a macOS ARM runner.
     runs-on: macos-14
     timeout-minutes: 25
     steps:
