@@ -22,6 +22,7 @@ import org.osmdroid.tileprovider.tilesource.TileSourceFactory
 import org.osmdroid.util.GeoPoint
 import org.osmdroid.views.MapView
 import org.osmdroid.views.overlay.Marker
+import org.osmdroid.views.overlay.Polyline
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -38,10 +39,47 @@ class MainActivity : Activity() {
     private val prefs by lazy { getSharedPreferences("virtual_location", MODE_PRIVATE) }
     private val handler = Handler(Looper.getMainLooper())
     private var selected = GeoPoint(39.9042, 116.4074)
+    private val route = mutableListOf<GeoPoint>()
+    private var routeLine: Polyline? = null
+    private var routeIndex = 0
+    private var routeProgress = 0.0
+    private var routeRunning = false
+    private var routeLastTick = 0L
     private val refresh = object : Runnable {
         override fun run() {
             status.text = if (State.running) "● 测试定位运行中" else "○ 测试定位已停止"
             logs.text = State.logs.take(8).joinToString("\n")
+            handler.postDelayed(this, 1000)
+        }
+    }
+
+    private val routeTick = object : Runnable {
+        override fun run() {
+            if (!routeRunning || route.size < 2) return
+            val now = SystemClock.elapsedRealtime()
+            val dt = ((now - routeLastTick).coerceAtLeast(0L) / 1000.0).coerceAtMost(2.0)
+            routeLastTick = now
+            val from = route[routeIndex]
+            val to = route[routeIndex + 1]
+            val meters = distanceMeters(from, to).coerceAtLeast(1.0)
+            routeProgress += 4.0 * dt / meters
+            if (routeProgress >= 1.0) {
+                routeIndex++
+                routeProgress = 0.0
+                if (routeIndex >= route.size - 1) {
+                    routeRunning = false
+                    State.log("路线测试完成")
+                    return
+                }
+            }
+            val a = route[routeIndex]
+            val b = route[routeIndex + 1]
+            val p = GeoPoint(a.latitude + (b.latitude-a.latitude)*routeProgress,
+                a.longitude + (b.longitude-a.longitude)*routeProgress)
+            select(p, false)
+            startService(Intent(this@MainActivity, MockService::class.java)
+                .setAction(MockService.ACTION_UPDATE_POSITION)
+                .putExtra("lat", p.latitude).putExtra("lng", p.longitude))
             handler.postDelayed(this, 1000)
         }
     }
@@ -51,6 +89,7 @@ class MainActivity : Activity() {
         Configuration.getInstance().load(this, prefs)
         Configuration.getInstance().userAgentValue = packageName
         buildUi()
+        restoreRoute()
         select(selected, false)
         map.controller.setZoom(13.0)
         map.controller.setCenter(selected)
@@ -102,6 +141,23 @@ class MainActivity : Activity() {
             button("收藏地点",false){savePlace()},
             button("地点收藏",false){showPlaces()}
         ),LinearLayout.LayoutParams(-1,dp(46)).apply{topMargin=dp(7)})
+        panel.addView(section("路线测试"))
+        panel.addView(row(
+            button("添加路线点",false) {
+                route.add(GeoPoint(selected.latitude, selected.longitude))
+                drawRoute()
+                State.log("路线节点数：" + route.size)
+            },
+            button("撤销节点",false) {
+                if (route.isNotEmpty()) route.removeAt(route.lastIndex)
+                drawRoute()
+            },
+            button("保存路线",false) { saveRoute() }
+        ), LinearLayout.LayoutParams(-1, dp(44)))
+        panel.addView(row(
+            button("开始路线",true) { startRoute() },
+            button("停止路线",false) { stopRoute() }
+        ), LinearLayout.LayoutParams(-1, dp(44)).apply { topMargin = dp(5) })
         panel.addView(section("测试控制"))
         panel.addView(row(
             button("启动单点测试",true){startMock()},
@@ -173,7 +229,7 @@ class MainActivity : Activity() {
         val intent=Intent(this,MockService::class.java).putExtra("lat",selected.latitude).putExtra("lng",selected.longitude)
         if(Build.VERSION.SDK_INT>=26)startForegroundService(intent) else startService(intent)
     }
-    private fun stopMock(){stopService(Intent(this,MockService::class.java));removeMocks(this);State.log("已停止并清理测试定位源")}
+    private fun stopMock(){stopRoute();stopService(Intent(this,MockService::class.java));removeMocks(this);State.log("已停止并清理测试定位源")}
     private fun savePlace() {
         val input=EditText(this).apply{hint="地点名称"}
         android.app.AlertDialog.Builder(this).setTitle("收藏地点").setView(input)
@@ -199,6 +255,73 @@ class MainActivity : Activity() {
         val arr=JSONArray()
         items.forEach{arr.put(JSONObject().put("name",it.name).put("lat",it.lat).put("lng",it.lng))}
         prefs.edit().putString("favorites",arr.toString()).apply()
+    }
+    private fun drawRoute() {
+        routeLine?.let { map.overlays.remove(it) }
+        map.overlays.removeAll { it is Marker && (it.title?.startsWith("路线节点") == true) }
+        route.forEachIndexed { index, point ->
+            map.overlays.add(Marker(map).apply {
+                position = point
+                title = "路线节点 " + (index + 1)
+                setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
+            })
+        }
+        if (route.size >= 2) {
+            routeLine = Polyline().apply {
+                setPoints(route)
+                outlinePaint.color = Color.rgb(37, 99, 235)
+                outlinePaint.strokeWidth = 7f
+            }
+            map.overlays.add(routeLine)
+        }
+        map.invalidate()
+    }
+    private fun distanceMeters(a: GeoPoint, b: GeoPoint): Double {
+        val result = FloatArray(1)
+        android.location.Location.distanceBetween(a.latitude, a.longitude, b.latitude, b.longitude, result)
+        return result[0].toDouble()
+    }
+    private fun saveRoute() {
+        if (route.size < 2) { toast("至少添加两个路线节点"); return }
+        val array = JSONArray()
+        route.forEach { array.put(JSONObject().put("lat", it.latitude).put("lng", it.longitude)) }
+        prefs.edit().putString("saved_route", array.toString()).apply()
+        toast("路线已保存")
+    }
+    private fun restoreRoute() {
+        runCatching {
+            val array = JSONArray(prefs.getString("saved_route", "[]"))
+            for (i in 0 until array.length()) {
+                val item = array.getJSONObject(i)
+                route.add(GeoPoint(item.getDouble("lat"), item.getDouble("lng")))
+            }
+            drawRoute()
+        }
+    }
+    private fun startRoute() {
+        if (route.size < 2) { toast("请先添加至少两个路线节点"); return }
+        if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION, "android.permission.POST_NOTIFICATIONS"), 1)
+            toast("授权后请再次启动路线测试")
+            return
+        }
+        routeIndex = 0
+        routeProgress = 0.0
+        routeRunning = true
+        routeLastTick = SystemClock.elapsedRealtime()
+        select(route.first(), true)
+        if (!State.running) {
+            val intent = Intent(this, MockService::class.java)
+                .putExtra("lat", route.first().latitude).putExtra("lng", route.first().longitude)
+            if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent) else startService(intent)
+        }
+        State.log("路线测试开始，节点数：" + route.size + "，速度约 4 米/秒")
+        handler.removeCallbacks(routeTick)
+        handler.postDelayed(routeTick, 1000)
+    }
+    private fun stopRoute() {
+        routeRunning = false
+        handler.removeCallbacks(routeTick)
     }
     private fun openDev(){runCatching{startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))}.onFailure{toast("请在系统设置中打开开发者选项")}}
     private fun checkUpdate() {
@@ -246,7 +369,7 @@ class MainActivity : Activity() {
         } catch(e:Exception){toast("更新启动失败："+e.message)}
     }
     private fun toast(message:String)=Toast.makeText(this,message,Toast.LENGTH_LONG).show()
-    override fun onResume(){super.onResume();map.onResume();if(::status.isInitialized)refresh.run()}
-    override fun onPause(){handler.removeCallbacks(refresh);map.onPause();super.onPause()}
-    override fun onDestroy(){map.onDetach();super.onDestroy()}
+    override fun onResume(){super.onResume();map.onResume();if(::status.isInitialized)refresh.run();if(routeRunning){routeLastTick=SystemClock.elapsedRealtime();handler.postDelayed(routeTick,1000)}}
+    override fun onPause(){handler.removeCallbacks(refresh);handler.removeCallbacks(routeTick);map.onPause();super.onPause()}
+    override fun onDestroy(){stopRoute();map.onDetach();super.onDestroy()}
 }
