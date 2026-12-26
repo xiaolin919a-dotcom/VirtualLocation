@@ -29,6 +29,24 @@ jobs:
           gradle-version: '8.13'
       - name: Build debug APK
         run: gradle --no-daemon assembleDebug
+      - name: Install and smoke-test on Android emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          script: |
+            adb install -r app/build/outputs/apk/debug/app-debug.apk
+            adb shell pm grant com.example.vlocation android.permission.ACCESS_FINE_LOCATION
+            adb shell pm grant com.example.vlocation android.permission.ACCESS_COARSE_LOCATION
+            adb shell appops set com.example.vlocation android:mock_location allow
+            adb shell am start -n com.example.vlocation/.MainActivity
+            sleep 3
+            adb shell am start-foreground-service -n com.example.vlocation/.MockService --ef lat 39.916527 --ef lng 116.397128
+            sleep 5
+            adb logcat -d -s AndroidRuntime:E MockService:I
+            adb shell dumpsys activity services com.example.vlocation
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
