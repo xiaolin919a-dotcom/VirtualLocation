@@ -201,7 +201,7 @@ class MainActivity : Activity() {
         ),LinearLayout.LayoutParams(-1,dp(46)))
         panel.addView(row(
             button("开发者设置",false){openDev()},
-            button("检查软件更新",false){checkUpdate()}
+            (button("检查软件更新",false){checkUpdate()}.also { updateButton = it })
         ),LinearLayout.LayoutParams(-1,dp(44)).apply{topMargin=dp(6)})
         panel.addView(section("运行记录"))
         logs = TextView(this).apply { textSize=11f; setTextColor(Color.rgb(100,116,139)); setPadding(dp(10),dp(8),dp(10),dp(8)); background=rounded(Color.rgb(246,248,251),10) }
